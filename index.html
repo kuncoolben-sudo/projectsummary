@@ -20,7 +20,7 @@
     </div>
     <div class="actions">
       <button type="button" id="btnSaveProject" class="btn save" title="บันทึกโครงการ (Ctrl+S)">บันทึกโครงการ</button>
-      <button type="button" id="btnProjects" class="btn ghost">โครงการที่บันทึกไว้</button>
+      <button type="button" id="btnProjects" class="btn ghost">โครงการที่บันทึกไว้<svg class="cloud" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19a5 5 0 0 1-.6-9.96A6 6 0 0 1 17.8 8.6 5.2 5.2 0 0 1 17.5 19z"/></svg></button>
       <button type="button" id="btnNew" class="btn ghost">เริ่มโครงการใหม่</button>
       <button type="button" id="btnSample" class="btn ghost">โหลดตัวอย่าง</button>
       <button type="button" id="btnExport" class="btn ghost">ส่งออกข้อมูล (.json)</button>
@@ -296,10 +296,20 @@
       <h2 id="projectsTitle">โครงการที่บันทึกไว้</h2>
       <button type="button" class="pd-close" data-close aria-label="ปิด">✕</button>
     </div>
+    <div class="drive-panel" id="drivePanel" hidden>
+      <svg class="cloud" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19a5 5 0 0 1-.6-9.96A6 6 0 0 1 17.8 8.6 5.2 5.2 0 0 1 17.5 19z"/></svg>
+      <div class="dp-text" id="driveMsg" role="status"></div>
+      <div class="dp-actions">
+        <button type="button" class="btn small primary" id="btnDriveConnect" hidden>เชื่อมต่อ Google Drive</button>
+        <button type="button" class="btn small" id="btnDriveSync" hidden>ซิงก์ตอนนี้</button>
+        <a class="btn small" id="driveFolder" target="_blank" rel="noopener" hidden>เปิดโฟลเดอร์ใน Drive</a>
+        <button type="button" class="btn small danger" id="btnDriveDisconnect" hidden>ยกเลิกการเชื่อมต่อ</button>
+      </div>
+    </div>
     <input type="search" id="projectSearch" placeholder="ค้นหาชื่อโครงการ ผู้รับผิดชอบ หรือปีงบประมาณ">
     <div class="pd-list" id="projectList"></div>
     <div class="pd-foot">
-      <span class="hint">โครงการเก็บไว้ในเบราว์เซอร์ของเครื่องนี้ ควรส่งออกไฟล์สำรองไว้เป็นระยะ</span>
+      <span class="hint" id="pdHint">โครงการเก็บไว้ในเบราว์เซอร์ของเครื่องนี้ ควรส่งออกไฟล์สำรองไว้เป็นระยะ</span>
       <div class="pd-actions">
         <button type="button" class="btn small" id="btnBackup">ส่งออกทั้งหมด (สำรอง)</button>
         <label class="btn small">นำเข้าไฟล์<input type="file" id="backupImport" accept="application/json,.json" hidden></label>
@@ -320,6 +330,8 @@
   </dialog>
 
   <div class="toast no-print" id="toast" role="status"></div>
+  <script src="js/drive-config.js"></script>
+  <script src="js/drive.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

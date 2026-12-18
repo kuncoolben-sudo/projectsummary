@@ -34,6 +34,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; }
 body {
   font-family: "Sarabun", system-ui, sans-serif;
@@ -223,6 +224,31 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .pd-foot { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 10px 18px 14px; border-top: 1px solid var(--ui-border); }
 .pd-foot .hint { margin: 0; }
 .pd-actions { display: flex; gap: 6px; }
+/* Google Drive: panel in the saved-projects dialog, cloud on the "saved projects" button */
+.drive-panel {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  margin: 4px 18px 6px; padding: 10px 12px; border-radius: 10px;
+  background: #eef4fe; border: 1px solid #c9dcf7; font-size: 14px;
+}
+.drive-panel > .cloud { width: 26px; height: 26px; flex: none; fill: #1a73e8; }
+.drive-panel[data-state="needs-auth"], .drive-panel[data-state="off"] { background: #fff6e5; border-color: #f3d79b; }
+.drive-panel[data-state="needs-auth"] > .cloud, .drive-panel[data-state="off"] > .cloud { fill: #b06000; }
+.drive-panel[data-state="error"] { background: #fdecea; border-color: #f2c2bd; }
+.drive-panel[data-state="error"] > .cloud { fill: #b3261e; }
+.dp-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.dp-text .warn { color: #b3261e; }
+.dp-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+a.btn { text-decoration: none; }
+.cloud-tag { display: inline-block; font-size: 12px; border-radius: 999px; padding: 0 8px; margin-right: 4px; }
+.cloud-tag.ok { background: #e6f4ea; color: #137333; }
+.cloud-tag.wait { background: #fff4e0; color: #8a4b00; }
+#btnProjects .cloud { display: none; width: 18px; height: 18px; margin-left: 6px; fill: currentColor; }
+#btnProjects[data-drive] .cloud { display: inline-block; }
+#btnProjects[data-drive="ok"] .cloud { fill: #8be3a5; }
+#btnProjects[data-drive="warn"] .cloud { fill: #ffc56b; }
+#btnProjects[data-drive="busy"] .cloud { animation: drive-pulse 1s ease-in-out infinite alternate; }
+@keyframes drive-pulse { from { opacity: 1; } to { opacity: .35; } }
+
 .import-report { padding-bottom: 10px; font-size: 14px; }
 .import-report h3 { font-size: 15px; margin: 12px 0 4px; color: var(--accent); }
 .import-report ul { margin: 0; padding-left: 20px; }
