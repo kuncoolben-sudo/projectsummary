@@ -374,6 +374,9 @@
       </div>`);
     }
 
+    // administrators sign under section 14; the deputy director signs too when one is named
+    const execSign = (name, pos) => `<div class="s">ลงชื่อ................................................<br>(${esc(name)})<br>${esc(pos)}</div>`;
+
     if (on('report')) {
       const budgetDiff = toNum(s.budgetPlan) - toNum(s.budgetActual);
       const ql = qualityLevel(sat.total);
@@ -440,7 +443,9 @@
         <div class="keep">
           <p class="b section">14. ความคิดเห็นผู้บริหาร</p>
           ${s.directorComment && s.directorComment.trim() ? paras(s.directorComment, 'sub pre') : '<div class="writein"></div><div class="writein"></div>'}
-          <div class="sign end"><div class="s">ลงชื่อ................................................<br>(${esc(s.director)})<br>${esc(s.directorPosition)}</div></div>
+          ${(s.deputy || '').trim()
+            ? `<div class="sign two">${execSign(s.deputy, s.deputyPosition)}${execSign(s.director, s.directorPosition)}</div>`
+            : `<div class="sign end">${execSign(s.director, s.directorPosition)}</div>`}
         </div>
       </div>`);
     }
@@ -457,9 +462,12 @@
 
     if (on('coverSummary')) pages.push(subCover('สรุปและรายงานโครงการ'));
 
+    // reporter and deputy director side by side, the director below them (or reporter | director)
+    const signBlock = (name, pos, cls = '') => `<div class="s${cls}">(ลงชื่อ)............................................................<br>(${name})<br>${pos}</div>`;
     const twoSign = `
-      <div class="sign two"><div class="s">(ลงชื่อ)............................................................<br>(${ownerLine})<br>ผู้รายงาน</div>
-      <div class="s">(ลงชื่อ)............................................................<br>(${esc(s.director)})<br>${esc(s.directorPosition)}</div></div>`;
+      <div class="sign two">${signBlock(ownerLine, 'ผู้รายงาน')}${(s.deputy || '').trim()
+        ? signBlock(esc(s.deputy), esc(s.deputyPosition)) + signBlock(esc(s.director), esc(s.directorPosition), ' wide')
+        : signBlock(esc(s.director), esc(s.directorPosition))}</div>`;
 
     if (on('followup')) {
       pages.push(`

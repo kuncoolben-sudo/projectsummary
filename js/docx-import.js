@@ -241,7 +241,11 @@
     return out;
   }
   function applySignatures(list, R) {
-    signatures(list).forEach(({ role, name, pos }) => {
+    // side-by-side signatures are borderless tables: read their cells as lines, cell by cell
+    const lines = list.flatMap(it => (it.kind === 'table'
+      ? it.rows.flatMap(r => r.flatMap(c => c.paras.map(t => ({ kind: 'p', t, k: arabic(t) }))))
+      : [it]));
+    signatures(lines).forEach(({ role, name, pos }) => {
       const p = pos || role;
       if (/รองผู้อำนวยการ/.test(p)) { R.set('deputy', name, 'รองผู้อำนวยการ'); R.set('deputyPosition', p); }
       else if (/^ผู้อำนวยการ/.test(p) || /^ผู้อำนวยการ/.test(role)) { R.set('director', name, 'ผู้อำนวยการ'); R.set('directorPosition', /^ผู้อำนวยการ/.test(pos) ? pos : role); }

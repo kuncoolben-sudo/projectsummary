@@ -108,7 +108,11 @@
     if (o.keepNext) p += '<w:keepNext/>';
     if (o.keepLines) p += '<w:keepLines/>';
     if (o.pageBreak) p += '<w:pageBreakBefore/>';
-    if (o.border) p += '<w:pBdr><w:bottom w:val="dotted" w:sz="6" w:space="1" w:color="000000"/></w:pBdr>';
+    if (o.border) {
+      // "between" draws a line between consecutive bordered lines too; Word otherwise merges them into one box
+      const line = side => `<w:${side} w:val="dotted" w:sz="6" w:space="1" w:color="000000"/>`;
+      p += `<w:pBdr>${line('bottom')}${o.border === 'lines' ? line('between') : ''}</w:pBdr>`;
+    }
     if (o.tabs) p += `<w:tabs>${o.tabs.map(t => `<w:tab w:val="${t.val || 'left'}" w:pos="${tw(t.pos)}"/>`).join('')}</w:tabs>`;
     if (o.before || o.after) p += `<w:spacing w:before="${ptTw(o.before || 0)}" w:after="${ptTw(o.after || 0)}"/>`;
     if (o.indent || o.firstLine || o.hanging) {
@@ -259,10 +263,14 @@
     const block = (text, o = {}) => textBlock(or(text, '-'), Object.assign({ indent: 8 }, o));
     const rule = () => para('', { border: true, sz: 6, after: 6 });
     const signRight = (lines, indent = 70) => lines.map((l, i) => textPara(l, { indent, align: 'center', before: i ? 0 : 12, keepNext: i < lines.length - 1 })).join('');
-    const signTwo = (left, right) => table([[
-      { c: left.map(l => textPara(l, { align: 'center' })).join('') },
-      { c: right.map(l => textPara(l, { align: 'center' })).join('') }
-    ]], [80, 80], { borders: false });
+    // signature blocks two per row; an odd last one is centred on a row of its own
+    const signGrid = blocks => {
+      const cellOf = lines => ({ c: lines.map((l, i) => textPara(l, { align: 'center', before: i ? 0 : 12, keepNext: true })).join('') });
+      const rows = [];
+      for (let i = 0; i < blocks.length; i += 2) rows.push(blocks[i + 1] ? [cellOf(blocks[i]), cellOf(blocks[i + 1])] : [{ ...cellOf(blocks[i]), span: 2 }]);
+      return table(rows, [80, 80], { borders: false });
+    };
+    const hasDeputy = !!(s.deputy || '').trim();
     const spacer = pt => para('', { before: 0, after: 0, sz: 2 }).replace('<w:pPr>', `<w:pPr><w:spacing w:before="${ptTw(pt)}" w:after="0" w:line="40" w:lineRule="exact"/>`);
     const cell = (text, o = {}) => ({ c: textPara(text, { align: o.align || 'left' }, o.r || {}), ...o });
     const hcell = (text, o = {}) => ({ c: textPara(text, { align: 'center' }, { b: true, ...(o.r || {}) }), shade: 'F2F2F2', valign: 'center', ...o });
@@ -452,8 +460,10 @@
       body.push(signRight(['ลงชื่อ...............................................ผู้รายงาน', `(${owner})`]));
       body.push(head('14. ความคิดเห็นผู้บริหาร'));
       if (s.directorComment && s.directorComment.trim()) body.push(textBlock(s.directorComment, { indent: 8, keepNext: true }));
-      else body.push(para('', { border: true, keepNext: true }) + para('', { border: true, keepNext: true }));
-      body.push(signRight(['ลงชื่อ................................................', `(${s.director})`, s.directorPosition]));
+      else body.push(para('', { border: 'lines', keepNext: true }) + para('', { border: 'lines', keepNext: true }));
+      const execLines = (name, pos) => ['ลงชื่อ................................................', `(${name})`, pos];
+      body.push(hasDeputy ? signGrid([execLines(s.deputy, s.deputyPosition), execLines(s.director, s.directorPosition)])
+        : signRight(execLines(s.director, s.directorPosition)));
     }
 
     // ---- sub covers
@@ -466,8 +476,9 @@
     };
     if (on('coverSummary')) subCover('สรุปและรายงานโครงการ');
 
-    const twoSign = () => signTwo(['(ลงชื่อ)............................................................', `(${owner})`, 'ผู้รายงาน'],
-      ['(ลงชื่อ)............................................................', `(${s.director})`, s.directorPosition]);
+    const signLines = (name, pos) => ['(ลงชื่อ)............................................................', `(${name})`, pos];
+    const twoSign = () => signGrid([signLines(owner, 'ผู้รายงาน'),
+      ...(hasDeputy ? [signLines(s.deputy, s.deputyPosition)] : []), signLines(s.director, s.directorPosition)]);
 
     // ---- follow-up form
     if (on('followup')) {
