@@ -948,8 +948,11 @@
   }
 
   function toast(msg) {
-    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+    const t = $('#toast');
+    const host = document.querySelector('dialog[open]') || document.body; // a modal dialog covers the page
+    if (t.parentNode !== host) host.appendChild(t);
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), Math.min(9000, Math.max(2600, msg.length * 55)));
   }
 
   // ---------------------------------------------------------------- zoom
@@ -1035,6 +1038,38 @@
   const dbGet = id => dbRun('readonly', st => st.get(id));
   const dbPut = rec => dbRun('readwrite', st => st.put(rec));
   const dbDelete = id => dbRun('readwrite', st => st.delete(id));
+  // Read-modify-write of one record in a single transaction, so a save and a Google Drive sync
+  // running at the same time cannot overwrite each other. fn returns { put: rec }, { del: true } or null.
+  function dbUpdate(id, fn) {
+    return db().then(d => new Promise((resolve, reject) => {
+      const tx = d.transaction(DB_STORE, 'readwrite');
+      const st = tx.objectStore(DB_STORE);
+      let out = null;
+      st.get(id).onsuccess = e => {
+        out = fn(e.target.result);
+        if (out && out.put) st.put(out.put);
+        else if (out && out.del) st.delete(id);
+      };
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    }));
+  }
+  // The saved projects without their data: the list and the sync don't need every photo in memory.
+  function dbMeta() {
+    return db().then(d => new Promise((resolve, reject) => {
+      const out = [];
+      const tx = d.transaction(DB_STORE, 'readonly');
+      tx.objectStore(DB_STORE).openCursor().onsuccess = e => {
+        const c = e.target.result;
+        if (!c) return;
+        const { data, ...meta } = c.value;
+        if (meta.id !== WORKING_ID) out.push(Object.assign(meta, { stage: meta.stage || (data && data.stage) }));
+        c.continue();
+      };
+      tx.oncomplete = () => resolve(out);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    }));
+  }
 
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   // The project data without the editor's bookkeeping fields.
@@ -1050,15 +1085,33 @@
     };
   }
 
+  // Resolves to the project's id, or null when the browser refused to store it.
   function saveProject() {
     const id = state._id || newId();
     const rec = makeRecord(id, projectData(state));
-    return dbPut(rec).then(() => {
-      state._id = id; state._dirty = false; state._savedAt = rec.updatedAt;
-      save(); updateProjectStatus();
-      toast(`บันทึกโครงการ "${rec.name}" แล้ว`);
-      if ($('#projectsDialog').open) renderProjectList();
-    }).catch(() => toast('บันทึกโครงการไม่สำเร็จ — เบราว์เซอร์นี้ไม่อนุญาตให้เก็บข้อมูล กรุณาใช้ "ส่งออกข้อมูล"'));
+    // the record keeps its Google Drive file and the version last synced, so the sync sees an edit
+    return dbUpdate(id, prev => ({ put: prev && prev.driveId ? Object.assign(rec, { driveId: prev.driveId, driveAt: prev.driveAt }) : rec }))
+      .then(() => {
+        state._id = id; state._dirty = false; state._savedAt = rec.updatedAt;
+        save(); updateProjectStatus();
+        toast(`บันทึกโครงการ "${rec.name}" แล้ว`);
+        if ($('#projectsDialog').open) renderProjectList();
+        return id;
+      })
+      .catch(() => { toast('บันทึกโครงการไม่สำเร็จ — เบราว์เซอร์นี้ไม่อนุญาตให้เก็บข้อมูล กรุณาใช้ "ส่งออกข้อมูล"'); return null; });
+  }
+
+  // "บันทึกโครงการ" and Ctrl+S: save here, then to Google Drive when connected. Google's sign-in
+  // window (needed about once an hour) may only open from the click itself, so the sync starts now.
+  function saveAndSync() {
+    const saved = saveProject();
+    if (!drive || !drive.linked) return;
+    drive.sync({ interactive: true, after: saved.then(id => !!id) })
+      .then(result => saved.then(id => id && dbGet(id)).then(rec => {
+        if (!rec) return;
+        driveToast(result, drive.isSynced(rec) ? `บันทึกโครงการ "${rec.name}" ลง Google Drive แล้ว`
+          : `บันทึกในเครื่องนี้แล้ว แต่ยังไม่ได้บันทึกลง Google Drive${drive.status.message ? ': ' + drive.status.message : ''}`, true);
+      }));
   }
 
   function confirmDiscard(what) {
@@ -1081,16 +1134,18 @@
       if (!rec) return;
       const data = JSON.parse(JSON.stringify(rec.data));
       data.project = (data.project || 'โครงการไม่มีชื่อ') + ' (สำเนา)';
-      return dbPut(makeRecord(newId(), data)).then(() => { toast('ทำสำเนาโครงการแล้ว'); renderProjectList(); });
+      return dbPut(makeRecord(newId(), data)).then(() => { toast('ทำสำเนาโครงการแล้ว'); renderProjectList(); driveBackground(); });
     });
   }
 
   function deleteProject(id) {
     dbGet(id).then(rec => {
-      if (!rec || !confirm(`ลบโครงการ "${rec.name}" ออกจากรายการ?\nการลบไม่สามารถย้อนกลับได้`)) return;
+      const cloud = drive && drive.linked ? '\nไฟล์ของโครงการนี้ใน Google Drive จะถูกย้ายไปถังขยะของ Drive ด้วย' : '\nการลบไม่สามารถย้อนกลับได้';
+      if (!rec || !confirm(`ลบโครงการ "${rec.name}" ออกจากรายการ?${cloud}`)) return;
       return dbDelete(id).then(() => {
         if (state._id === id) { delete state._id; state._dirty = true; save(); updateProjectStatus(); }
         toast('ลบโครงการแล้ว'); renderProjectList();
+        if (drive) drive.forget(id);
       });
     });
   }
@@ -1105,10 +1160,13 @@
 
   function renderProjectList() {
     const box = $('#projectList');
-    dbAll().then(list => {
+    const cloud = r => (!drive || !drive.linked ? ''
+      : drive.isSynced(r) ? '<span class="cloud-tag ok" title="ฉบับล่าสุดอยู่ใน Google Drive แล้ว">อยู่ใน Drive</span>'
+      : '<span class="cloud-tag wait" title="จะบันทึกขึ้น Google Drive เมื่อซิงก์ครั้งถัดไป">ยังไม่ขึ้น Drive</span>');
+    dbMeta().then(list => {
       const q = $('#projectSearch').value.trim().toLowerCase();
       list.sort((a, b) => b.updatedAt - a.updatedAt);
-      const stageOf = r => STAGES[(r.data && r.data.stage) || r.stage] || STAGES.done;
+      const stageOf = r => STAGES[r.stage] || STAGES.done;
       const shown = list.filter(r => !q || `${r.name} ${r.owner} ${r.year} ${stageOf(r)}`.toLowerCase().includes(q));
       if (!shown.length) {
         box.innerHTML = `<p class="pd-empty">${list.length ? 'ไม่พบโครงการที่ค้นหา' : 'ยังไม่มีโครงการที่บันทึกไว้<br>กรอกข้อมูลแล้วกด "บันทึกโครงการ" ที่แถบด้านบน'}</p>`;
@@ -1118,7 +1176,7 @@
         <div class="pd-item${r.id === state._id ? ' current' : ''}" data-id="${esc(r.id)}">
           <div class="info">
             <div class="name">${esc(r.name)}${r.id === state._id ? '<span class="badge">กำลังเปิด</span>' : ''}</div>
-            <div class="meta"><span class="stage stage-${esc((r.data && r.data.stage) || r.stage || 'done')}">${stageOf(r)}</span> ปีงบประมาณ ${esc(r.year || '-')} · ${esc(r.owner || '-')} · บันทึกล่าสุด ${fmtDate(r.updatedAt)}</div>
+            <div class="meta"><span class="stage stage-${esc(STAGES[r.stage] ? r.stage : 'done')}">${stageOf(r)}</span>${cloud(r)} ปีงบประมาณ ${esc(r.year || '-')} · ${esc(r.owner || '-')} · บันทึกล่าสุด ${fmtDate(r.updatedAt)}</div>
           </div>
           <div class="acts">
             <button type="button" class="btn small" data-act="open">เปิด/แก้ไข</button>
@@ -1142,6 +1200,121 @@
       if (!list.length) return toast('ยังไม่มีโครงการที่บันทึกไว้');
       downloadJSON({ type: 'project-summary-backup', version: 1, exportedAt: new Date().toISOString(), projects: list }, 'project-summary-backup');
     });
+  }
+
+  // ---------------------------------------------------------------- Google Drive
+  // js/drive.js keeps the saved projects in the user's own Google Drive as well, so they survive a
+  // cleared browser and open on other devices. Off until js/drive-config.js has a client ID.
+  let drive = null;
+  const driveNotes = []; // what a sync changed in the open project, shown once it finishes
+  const LOCAL_HINT = 'โครงการเก็บไว้ในเบราว์เซอร์ของเครื่องนี้ ควรส่งออกไฟล์สำรองไว้เป็นระยะ';
+
+  function driveToast(r, lead, saving) {
+    const parts = lead ? [lead] : [];
+    if (r) {
+      if (r.up && !saving) parts.push(`บันทึกขึ้น Drive ${r.up} โครงการ`);
+      if (r.down) parts.push(`ดึงจาก Drive ${r.down} โครงการ`);
+      if (r.removed) parts.push(`ลบตามเครื่องอื่น ${r.removed} โครงการ`);
+      if (r.missing) parts.push(`หารูปใน Drive ไม่พบ ${r.missing} รูป`);
+    }
+    parts.push(...driveNotes.splice(0));
+    if (parts.length) toast(parts.join(' · '));
+  }
+  // after a change nobody asked to sync (copy, import): never opens Google's sign-in window
+  function driveBackground() {
+    if (drive && drive.linked) drive.sync().then(r => r && driveToast(r));
+  }
+
+  function onDriveChange(e) {
+    if (e.type === 'updated' && e.rec.id === state._id) {
+      if (!state._dirty) {
+        replaceState(Object.assign({}, e.rec.data, { _id: e.rec.id, _dirty: false, _savedAt: e.rec.updatedAt }));
+        driveNotes.push('โครงการที่เปิดอยู่อัปเดตตามฉบับล่าสุดใน Drive แล้ว');
+      } else {
+        driveNotes.push('โครงการที่เปิดอยู่มีฉบับใหม่กว่าใน Drive (แก้ไขจากเครื่องอื่น) — ถ้ากด "บันทึกโครงการ" ฉบับในเครื่องนี้จะแทนที่');
+      }
+    } else if (e.type === 'deleted' && e.pid === state._id) {
+      delete state._id; state._dirty = true; save(); updateProjectStatus();
+      driveNotes.push(`โครงการ "${e.name}" ที่เปิดอยู่ถูกลบจากเครื่องอื่น — ยังแก้ไขต่อได้ กด "บันทึกโครงการ" หากต้องการเก็บไว้`);
+    } else if (e.type === 'copied') {
+      driveNotes.push(`โครงการถูกแก้ไขทั้งในเครื่องนี้และเครื่องอื่น เก็บอีกฉบับไว้เป็น "${e.rec.name}"`);
+    } else if (e.type === 'synced') {
+      driveToast(e.result);
+    }
+  }
+
+  const DRIVE_ICON = { ok: 'ok', syncing: 'busy', auth: 'busy' };
+  function renderDrive(st) {
+    const panel = $('#drivePanel'), btn = $('#btnProjects');
+    if (!drive || drive.reason === 'unconfigured') { panel.hidden = true; delete btn.dataset.drive; return; }
+    panel.hidden = false;
+    panel.dataset.state = drive.reason ? 'off' : st.state;
+    const who = st.email ? `<b>${esc(st.email)}</b>` : 'บัญชี Google ของคุณ';
+    const warn = st.message ? `<span class="warn">${esc(st.message)}</span><br>` : '';
+    const show = {};
+    let msg;
+    if (drive.reason) {
+      const url = (window.DRIVE_CONFIG || {}).siteUrl;
+      msg = drive.reason === 'file' && url
+        ? `บันทึกโครงการลง Google Drive ได้เมื่อเปิดเว็บผ่านอินเทอร์เน็ต: <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>`
+        : 'บันทึกโครงการลง Google Drive ได้เมื่อเปิดเว็บผ่าน https:// เท่านั้น';
+    } else if (st.state === 'unlinked') {
+      msg = `${warn}<b>เก็บโครงการไว้ใน Google Drive ของคุณ</b> ไม่หายเมื่อปิดเว็บหรือล้างข้อมูลเบราว์เซอร์ และเปิดจากเครื่องอื่นได้`;
+      show.connect = true;
+    } else if (st.state === 'auth') {
+      msg = 'กำลังเข้าสู่ระบบ Google… (ดูหน้าต่างที่เปิดขึ้นมา)';
+    } else if (st.state === 'syncing') {
+      msg = `กำลังซิงก์กับ Google Drive…${st.total ? ` (${st.done}/${st.total})` : ''}`;
+    } else if (st.state === 'needs-auth') {
+      msg = `${warn}เชื่อมต่อกับ Google Drive ของ ${who} แล้ว — กด "ซิงก์ตอนนี้" เพื่อดึงโครงการล่าสุดและบันทึกโครงการขึ้น Drive`;
+      show.sync = show.disconnect = true;
+    } else if (st.state === 'error') {
+      msg = `<span class="warn">ซิงก์ไม่สำเร็จ: ${esc(st.message || '')}</span>`;
+      show.sync = show.disconnect = true;
+    } else {
+      const failed = (st.result && st.result.failed) || [];
+      msg = `บันทึกโครงการไว้ใน Google Drive ของ ${who} แล้ว${st.at ? ` · ซิงก์ล่าสุด ${fmtDate(st.at)}` : ''}`
+        + (failed.length ? `<br><span class="warn">ซิงก์ไม่สำเร็จ ${failed.length} โครงการ: ${esc(failed.join(', '))} — ลองกด "ซิงก์ตอนนี้" อีกครั้ง</span>` : '');
+      show.sync = show.folder = show.disconnect = true;
+    }
+    $('#driveMsg').innerHTML = msg;
+    $('#btnDriveConnect').hidden = !show.connect;
+    $('#btnDriveSync').hidden = !show.sync;
+    $('#btnDriveSync').textContent = st.state === 'error' ? 'ลองอีกครั้ง' : 'ซิงก์ตอนนี้';
+    const folder = $('#driveFolder');
+    folder.hidden = !(show.folder && drive.folderUrl);
+    if (drive.folderUrl) folder.href = drive.folderUrl;
+    $('#btnDriveDisconnect').hidden = !show.disconnect;
+    // the cloud on "โครงการที่บันทึกไว้" shows the state from anywhere on the page
+    const icon = drive.linked ? DRIVE_ICON[st.state] || 'warn' : '';
+    if (icon) btn.dataset.drive = icon; else delete btn.dataset.drive;
+    btn.title = !icon ? '' : icon === 'ok' ? 'Google Drive: ซิงก์แล้ว' : icon === 'busy' ? 'Google Drive: กำลังซิงก์' : 'Google Drive: ยังไม่ได้ซิงก์ — เปิดเพื่อดูรายละเอียด';
+    $('#pdHint').textContent = drive.linked ? `โครงการเก็บไว้ในเครื่องนี้ และใน Google Drive ของ ${st.email || 'คุณ'}` : LOCAL_HINT;
+    if ((st.state === 'ok' || st.state === 'error') && $('#projectsDialog').open) renderProjectList();
+  }
+
+  function setupDrive() {
+    if (!window.ProjectDrive) return;
+    drive = window.ProjectDrive.create({
+      config: window.DRIVE_CONFIG || {},
+      store: { meta: dbMeta, get: dbGet, update: dbUpdate },
+      makeRecord, newId,
+      onStatus: renderDrive,
+      onChange: onDriveChange
+    });
+    $('#btnDriveConnect').addEventListener('click', () => {
+      drive.connect().then(r => (r ? driveToast(r, `เชื่อมต่อ Google Drive (${drive.email}) แล้ว`) : toast(drive.status.message || 'เชื่อมต่อ Google Drive ไม่สำเร็จ')));
+    });
+    $('#btnDriveSync').addEventListener('click', () => {
+      drive.sync({ interactive: true }).then(r => (r ? driveToast(r, 'ซิงก์กับ Google Drive แล้ว') : toast(`ซิงก์ไม่สำเร็จ: ${drive.status.message || ''}`)));
+    });
+    $('#btnDriveDisconnect').addEventListener('click', () => {
+      if (!confirm('ยกเลิกการเชื่อมต่อ Google Drive ในเครื่องนี้?\nโครงการในเครื่องนี้และไฟล์ใน Drive ยังอยู่ครบ เครื่องนี้จะไม่ซิงก์อีกจนกว่าจะเชื่อมต่อใหม่ (เครื่องอื่นที่เชื่อมต่อไว้ยังซิงก์ได้ตามเดิม)')) return;
+      drive.disconnect();
+      toast('ยกเลิกการเชื่อมต่อ Google Drive แล้ว');
+      if ($('#projectsDialog').open) renderProjectList();
+    });
+    drive.start();
   }
 
   // ---------------------------------------------------------------- Word import
@@ -1207,7 +1380,7 @@
       if (data && data.type === 'project-summary-backup' && Array.isArray(data.projects)) {
         const recs = data.projects.filter(p => p && p.id && p.data);
         Promise.all(recs.map(rec => dbPut(rec)))
-          .then(() => { toast(`นำเข้า ${recs.length} โครงการแล้ว`); if ($('#projectsDialog').open) renderProjectList(); })
+          .then(() => { toast(`นำเข้า ${recs.length} โครงการแล้ว`); if ($('#projectsDialog').open) renderProjectList(); driveBackground(); })
           .catch(() => toast('นำเข้าไม่สำเร็จ'));
       } else if (data && typeof data === 'object') {
         const proj = projectData(data);
@@ -1215,7 +1388,7 @@
           if (!confirmDiscard('นำเข้าไฟล์')) return;
           replaceState(Object.assign(proj, { _dirty: true }), 'นำเข้าข้อมูลแล้ว — กด "บันทึกโครงการ" เพื่อเก็บไว้ในรายการ');
         } else {
-          dbPut(makeRecord(newId(), normalize(proj))).then(() => { toast('นำเข้าโครงการแล้ว'); renderProjectList(); });
+          dbPut(makeRecord(newId(), normalize(proj))).then(() => { toast('นำเข้าโครงการแล้ว'); renderProjectList(); driveBackground(); });
         }
       } else toast('ไฟล์ไม่ถูกต้อง');
     };
@@ -1289,6 +1462,7 @@
     renderForm();
     setDoc(docMode);
     updateProjectStatus();
+    setupDrive();
     $$('[data-doc-btn]').forEach(b => b.addEventListener('click', () => setDoc(b.dataset.docBtn)));
 
     const editor = $('#editor');
@@ -1339,11 +1513,12 @@
     $('#btnPdf').addEventListener('click', savePdf);
     $('#btnDocx').addEventListener('click', saveDocx);
     $('#btnExport').addEventListener('click', () => downloadJSON());
-    $('#btnSaveProject').addEventListener('click', saveProject);
+    $('#btnSaveProject').addEventListener('click', saveAndSync);
     document.addEventListener('keydown', e => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveAndSync(); }
     });
     $('#btnProjects').addEventListener('click', () => {
+      if (drive) drive.prepare();
       $('#projectSearch').value = '';
       renderProjectList();
       $('#projectsDialog').showModal();
